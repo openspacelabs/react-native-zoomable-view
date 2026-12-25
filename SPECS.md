@@ -173,6 +173,7 @@ A parent re-render that hands a fresh callback identity is honored — there is 
 A single `Gesture.Manual()` from RNGH handles all touches that land on the zoom subject. Touches that land on `StaticPin`'s interactive subregions (consumer-provided `<GestureDetector>` inside `staticPinIcon`) are claimed by the consumer's gesture and never reach the canvas detector — see [Static pin](#static-pin).
 
 - **1 finger, moved >2 px** on either axis: `gestureType = 'shift'`
+- **1 finger, down within `doubleTapDelay` of a tap, then moved >2 px**: `gestureType = 'doubleTapZoom'` — see [Double-tap-and-drag zoom](#double-tap-and-drag-zoom). Requires `zoomEnabled`; otherwise the drag is a normal shift.
 - **2 fingers**: `gestureType = 'pinch'`
 - **3+ fingers**: forces a non-release gesture end. A subsequent drop back to ≤2 fingers re-grants in *recovery mode* — `onPanResponderGrant` is **not** re-fired and the long-press timer is **not** re-armed; an in-progress long-press classification is preserved across the transient.
 - **No movement on release**: runs tap classification (single / double / long-press disambiguation).
@@ -190,6 +191,17 @@ Tap classification only runs on a genuine release (`numberOfTouches === 0` from 
 - Offset is recomputed each frame so the zoom centre stays visually stable.
 - `maxZoom`/`minZoom` clamp per frame; `Infinity`/`-Infinity` mean unbounded on that side.
 - `zoomEnabled=false` short-circuits pinch frames, but `gestureType` was already set to `'pinch'`, so `onZoomEnd` still fires when the gesture ends.
+
+### Double-tap-and-drag zoom
+
+Tap, then touch again within `doubleTapDelay` and drag without lifting: dragging down zooms in, dragging up zooms out, doubling or halving every 120 px.
+
+- Zoom centre = `staticPinPosition` when set, else the viewport centre when `doubleTapZoomToCenter`, else the point where the second touch landed.
+- The content does not pan during the drag, and `maxZoom`/`minZoom` clamp per frame.
+- No tap callbacks fire for either tap (`onSingleTap`, `onDoubleTapBefore`, `onDoubleTapAfter`); `onZoomEnd` fires on release and `onShiftingEnd` does not.
+- Lifting without moving >2 px is still an ordinary double-tap.
+- A second finger turns the gesture into a pinch for the rest of the touch.
+- `doubleTapDelay={0}` disables it along with double-tap.
 
 ### Double-tap zoom
 
