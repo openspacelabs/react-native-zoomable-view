@@ -194,7 +194,7 @@ Tap classification only runs on a genuine release (`numberOfTouches === 0` from 
 
 ### Double-tap-and-drag zoom
 
-Tap, then touch again within `doubleTapDelay` and drag without lifting: dragging down zooms in, dragging up zooms out, doubling or halving every 120 px.
+Tap, then touch again within `doubleTapDelay` and drag without lifting: dragging up zooms in, dragging down zooms out (as in Apple Maps), doubling or halving every 120 px.
 
 - Zoom centre = `staticPinPosition` when set, else the viewport centre when `doubleTapZoomToCenter`, else the point where the second touch landed.
 - The content does not pan during the drag, and `maxZoom`/`minZoom` clamp per frame.

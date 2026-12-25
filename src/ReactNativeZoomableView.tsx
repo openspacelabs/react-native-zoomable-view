@@ -60,8 +60,8 @@ function applyDefaults<T extends object>(input: T, defaults: T): T {
   return result;
 }
 
-// Vertical finger travel, in points, that doubles (drag down) or halves (drag
-// up) the zoom during a double-tap-and-drag.
+// Vertical finger travel, in points, that doubles (drag up) or halves (drag
+// down) the zoom during a double-tap-and-drag. Direction matches Apple Maps.
 const DOUBLE_TAP_ZOOM_DISTANCE_PER_DOUBLING = 120;
 
 const ReactNativeZoomableViewInner: ForwardRefRenderFunction<
@@ -1044,7 +1044,7 @@ const ReactNativeZoomableViewInner: ForwardRefRenderFunction<
     const oldScale = zoom.value;
     let newScale =
       oldScale *
-      Math.pow(2, (touchY - lastY) / DOUBLE_TAP_ZOOM_DISTANCE_PER_DOUBLING);
+      Math.pow(2, (lastY - touchY) / DOUBLE_TAP_ZOOM_DISTANCE_PER_DOUBLING);
 
     if (maxZoom.value != null && newScale > maxZoom.value) {
       newScale = maxZoom.value;
