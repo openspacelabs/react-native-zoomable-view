@@ -60,6 +60,10 @@ function applyDefaults<T extends object>(input: T, defaults: T): T {
   return result;
 }
 
+// Vertical finger travel, in points, that doubles (drag up) or halves (drag
+// down) the zoom during a double-tap-and-drag. Direction matches Apple Maps.
+const DOUBLE_TAP_ZOOM_DISTANCE_PER_DOUBLING = 120;
+
 const ReactNativeZoomableViewInner: ForwardRefRenderFunction<
   ReactNativeZoomableViewRef,
   ReactNativeZoomableViewProps
@@ -141,6 +145,7 @@ const ReactNativeZoomableViewInner: ForwardRefRenderFunction<
     children,
     visualTouchFeedbackEnabled,
     doubleTapDelay,
+    doubleTapZoomToCenter: propDoubleTapZoomToCenter,
     staticPinPosition: propStaticPinPosition,
     contentWidth: propContentWidth,
     contentHeight: propContentHeight,
@@ -237,7 +242,16 @@ const ReactNativeZoomableViewInner: ForwardRefRenderFunction<
   // `onLongPress`/`onSingleTap` timer on a disposed component.
   const isMounted = useRef(true);
   const doubleTapFirstTap = useSharedValue<TouchPoint | undefined>(undefined);
-  const gestureType = useSharedValue<'shift' | 'pinch' | undefined>(undefined);
+  const firstTouch = useSharedValue<Vec2D | undefined>(undefined);
+  const gestureType = useSharedValue<
+    'shift' | 'pinch' | 'doubleTapZoom' | undefined
+  >(undefined);
+  // True while the current touch began as the second tap of a double-tap
+  // (one finger, down within `doubleTapDelay` of the first tap's release).
+  // If that finger drags instead of lifting, the drag zooms rather than pans.
+  const doubleTapZoomCandidate = useSharedValue(false);
+  // Container-space point the double-tap-drag zoom holds still.
+  const doubleTapZoomCenter = useSharedValue<Vec2D | undefined>(undefined);
 
   // Direct `useSharedValue` rather than a `useDerivedValue` mirror: the prop-
   // change `useLayoutEffect` below schedules `runOnUI(_invokeOnTransform)()` on
@@ -260,6 +274,10 @@ const ReactNativeZoomableViewInner: ForwardRefRenderFunction<
   const contentWidth = useSharedValue(propContentWidth);
   const contentHeight = useSharedValue(propContentHeight);
   const zoomEnabled = useDerivedValue(() => propZoomEnabled);
+  const doubleTapDelayShared = useDerivedValue(() => doubleTapDelay);
+  const doubleTapZoomToCenter = useDerivedValue(
+    () => propDoubleTapZoomToCenter
+  );
   const maxZoom = useDerivedValue(() => propMaxZoom);
   const minZoom = useDerivedValue(() => propMinZoom);
   const pinchToZoomInSensitivity = useDerivedValue(
@@ -826,6 +844,15 @@ const ReactNativeZoomableViewInner: ForwardRefRenderFunction<
       longPressFired.value = false;
       multiFingerTouchOccurred.value = false;
       externallyHandled.value = false;
+      // The single-tap timeout that would have cleared the first tap's
+      // timestamp was just cancelled above, so the timestamp can be stale;
+      // check its age here rather than trusting its presence.
+      const firstTapReleasedAt = doubleTapFirstTapReleaseTimestamp.value;
+      doubleTapZoomCandidate.value =
+        e.numberOfTouches === 1 &&
+        !!doubleTapDelayShared.value &&
+        !!firstTapReleasedAt &&
+        Date.now() - firstTapReleasedAt < doubleTapDelayShared.value;
       // Long-press is a single-finger gesture. Don't arm the timer when this
       // grant is for a simultaneous 2+ finger touch (one batched UIEvent with
       // `numberOfTouches >= 2` and no prior `firstTouch`). The unconditional
@@ -991,6 +1018,55 @@ const ReactNativeZoomableViewInner: ForwardRefRenderFunction<
 
     offsetX.value = newOffsetX;
     offsetY.value = newOffsetY;
+    zoom.value = newScale;
+  };
+
+  /**
+   * Handles double-tap-and-drag: the second tap's finger stays down and its
+   * vertical travel zooms about the point it landed on.
+   */
+  const _handleDoubleTapZooming = (e: GestureTouchEvent) => {
+    'worklet';
+
+    const touchY = e.allTouches[0].y;
+    const lastY = lastGestureCenterPosition.value?.y;
+    lastGestureCenterPosition.value = { x: e.allTouches[0].x, y: touchY };
+    const zoomCenter = doubleTapZoomCenter.value;
+
+    if (!zoomEnabled.value || lastY == null || !zoomCenter) return;
+    if (!originalHeight.value || !originalWidth.value) return;
+
+    // Same hazard as `_handlePinching`: an in-flight zoomTo() would keep
+    // recentring offsets against its own destination.
+    cancelAnimation(zoom);
+    zoomToDestination.value = undefined;
+
+    const oldScale = zoom.value;
+    let newScale =
+      oldScale *
+      Math.pow(2, (lastY - touchY) / DOUBLE_TAP_ZOOM_DISTANCE_PER_DOUBLING);
+
+    if (maxZoom.value != null && newScale > maxZoom.value) {
+      newScale = maxZoom.value;
+    }
+    if (minZoom.value != null && newScale < minZoom.value) {
+      newScale = minZoom.value;
+    }
+
+    offsetX.value = calcNewScaledOffsetForZoomCentering(
+      offsetX.value,
+      originalWidth.value,
+      oldScale,
+      newScale,
+      zoomCenter.x
+    );
+    offsetY.value = calcNewScaledOffsetForZoomCentering(
+      offsetY.value,
+      originalHeight.value,
+      oldScale,
+      newScale,
+      zoomCenter.y
+    );
     zoom.value = newScale;
   };
 
@@ -1393,7 +1469,10 @@ const ReactNativeZoomableViewInner: ForwardRefRenderFunction<
 
     runOnJS(_safeOnPanResponderEnd)(e, _getZoomableViewEventObject(e));
 
-    if (gestureType.value === 'pinch') {
+    if (
+      gestureType.value === 'pinch' ||
+      gestureType.value === 'doubleTapZoom'
+    ) {
       runOnJS(_safeOnZoomEnd)(e, _getZoomableViewEventObject(e));
     } else if (gestureType.value === 'shift') {
       runOnJS(_safeOnShiftingEnd)(e, _getZoomableViewEventObject(e));
@@ -1470,6 +1549,7 @@ const ReactNativeZoomableViewInner: ForwardRefRenderFunction<
       // normalization, long-press timer body, and pinch/shift transitions.
       doubleTapFirstTapReleaseTimestamp.value = undefined;
       doubleTapFirstTap.value = undefined;
+      doubleTapZoomCandidate.value = false;
       // Keep gesture-tracking refs current on intercepted frames. The
       // pinch/shift reseed gates below (`gestureType.value !== 'pinch'`,
       // `gestureType.value !== 'shift'`) only fire on gesture-type
@@ -1570,7 +1650,43 @@ const ReactNativeZoomableViewInner: ForwardRefRenderFunction<
       }
 
       const isShiftGesture = Math.abs(dx) > 2 || Math.abs(dy) > 2;
-      if (isShiftGesture) {
+      if (
+        gestureType.value === 'doubleTapZoom' ||
+        (isShiftGesture &&
+          gestureType.value === undefined &&
+          doubleTapZoomCandidate.value &&
+          zoomEnabled.value &&
+          !longPressFired.value)
+      ) {
+        // The second tap of a double-tap turned into a drag: zoom instead of
+        // panning. Latched for the rest of the touch, so the 2px gate only
+        // applies on entry.
+        if (gestureType.value !== 'doubleTapZoom') {
+          lastGestureCenterPosition.value = calcGestureCenterPoint(e);
+          // The first tap is consumed by this gesture; it must not pair with
+          // a later tap, and the release must not run the double-tap step.
+          doubleTapFirstTapReleaseTimestamp.value = undefined;
+          doubleTapFirstTap.value = undefined;
+          zoomToDestination.value = undefined;
+          // Same centre rules as pinch and double-tap: the pin if there is
+          // one, the view centre if `doubleTapZoomToCenter`, else the finger.
+          if (staticPinPosition.value) {
+            doubleTapZoomCenter.value = {
+              x: staticPinPosition.value.x,
+              y: staticPinPosition.value.y,
+            };
+          } else if (doubleTapZoomToCenter.value) {
+            doubleTapZoomCenter.value = {
+              x: originalWidth.value / 2,
+              y: originalHeight.value / 2,
+            };
+          } else {
+            doubleTapZoomCenter.value = firstTouch.value;
+          }
+        }
+        gestureType.value = 'doubleTapZoom';
+        _handleDoubleTapZooming(e);
+      } else if (isShiftGesture) {
         // change some measurement states when switching gesture to ensure
         // a smooth transition. Both updates are gated by `isShiftGesture`
         // so sub-2px finger jitter on a held tap does not clobber the
@@ -1590,7 +1706,6 @@ const ReactNativeZoomableViewInner: ForwardRefRenderFunction<
     }
   };
 
-  const firstTouch = useSharedValue<Vec2D | undefined>(undefined);
   const gesture = Gesture.Manual()
     .onTouchesDown((e, stateManager) => {
       if (!firstTouch.value) {
@@ -1631,6 +1746,10 @@ const ReactNativeZoomableViewInner: ForwardRefRenderFunction<
         // schedules `onSingleTap` (or sets the timestamp that a real single
         // tap within `doubleTapDelay` then misclassifies as a double-tap).
         multiFingerTouchOccurred.value = true;
+        // A second finger turns a double-tap-drag into an ordinary pinch, and
+        // the drag must not resume when that finger lifts.
+        doubleTapZoomCandidate.value = false;
+        if (gestureType.value === 'doubleTapZoom') gestureType.value = 'pinch';
         // Invalidate pinch reference state on every fresh 2-finger session.
         // A 2→1→2 finger transient (lift one of two pinch fingers, hold the
         // other still below the 2px shift threshold, place a new finger)
